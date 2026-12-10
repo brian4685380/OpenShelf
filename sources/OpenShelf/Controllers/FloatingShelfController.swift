@@ -30,7 +30,6 @@ final class FloatingShelfController {
     private var pendingDropImports = 0
     private var needsFloatingRefresh = false
     private var needsScreenReposition = false
-    private var presentationGeneration: UInt = 0
     private var frameTransitionGeneration: UInt = 0
 
     private let panelSize = NSSize(width: 300, height: 200)
@@ -95,7 +94,6 @@ final class FloatingShelfController {
     ) {
         onInteraction?()
         cancelHide()
-        presentationGeneration &+= 1
         isShelfPresented = true
 
         if panel == nil {
@@ -124,11 +122,14 @@ final class FloatingShelfController {
     func collapse(after delay: TimeInterval = 0.0) {
         guard isShelfPresented, !presentation.isPinned else { return }
 
-        hideWorkItem?.cancel()
-
+        cancelHide()
+        let generation = frameTransitionGeneration
         let workItem = DispatchWorkItem { [weak self] in
             Task { @MainActor in
-                self?.collapseNow()
+                // Cancellation cannot retract a Task already enqueued by
+                // the work item. A later drop or reveal supersedes it.
+                guard let self, self.frameTransitionGeneration == generation else { return }
+                self.collapseNow()
             }
         }
 
@@ -181,7 +182,6 @@ final class FloatingShelfController {
             refreshAlwaysOnTop()
         } else if let panel, panel.frame.width > 0, currentScreen != nil {
             cancelHide()
-            presentationGeneration &+= 1
             isShelfPresented = true
             if needsScreenReposition { repositionOnAvailableScreen() }
             panel.orderFrontRegardless()
@@ -390,7 +390,6 @@ final class FloatingShelfController {
 
         guard let panel else { return }
 
-        presentationGeneration &+= 1
         isShelfPresented = false
         isHoveringShelf = false
         isExternalDragActive = false
@@ -827,33 +826,9 @@ final class FloatingShelfController {
             originY: preservedY
         )
 
-        let collapseGeneration = presentationGeneration
-        let collapseTransitionGeneration = frameTransitionGeneration
-
-        animate(
-            panel: panel,
-            to: collapsedFrame
-        ) { [weak self, weak panel] in
-            Task { @MainActor in
-                guard let self, let panel else { return }
-                guard
-                    self.isShelfPresented,
-                    self.presentationGeneration == collapseGeneration,
-                    self.frameTransitionGeneration
-                        == collapseTransitionGeneration
-                else {
-                    return
-                }
-
-                panel.level = self.interactiveWindowLevel
-                panel.orderFrontRegardless()
-
-                print(
-                    "Shelf collapsed to",
-                    collapseEdge == .left ? "left edge." : "right edge."
-                )
-            }
-        }
+        // The panel remains ordered in. Raising it when the animation ends
+        // could cover another shelf or retarget a newer Finder drag.
+        animate(panel: panel, to: collapsedFrame)
     }
 
     private func frameForExpandedState(
@@ -954,8 +929,7 @@ final class FloatingShelfController {
 
     private func animate(
         panel: NSPanel,
-        to frame: NSRect,
-        completion: (() -> Void)? = nil
+        to frame: NSRect
     ) {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animationDuration
@@ -964,8 +938,6 @@ final class FloatingShelfController {
             )
 
             panel.animator().setFrame(frame, display: true)
-        } completionHandler: {
-            completion?()
         }
     }
 

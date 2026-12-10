@@ -1,7 +1,7 @@
 import Foundation
 
 public enum OpenShelfVersion {
-    public static let current = "0.10.1"
+    public static let current = "0.11.0"
 }
 
 public enum ShelfCLIArguments: Equatable {

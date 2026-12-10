@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0 — 2026-12-10
+
+- Cancel obsolete collapse callbacks when a shelf reopens. Finishing a collapse animation now preserves the window order during subsequent drags.
+
 ## 0.10.1 — 2026-11-05
 
 ### Fixed

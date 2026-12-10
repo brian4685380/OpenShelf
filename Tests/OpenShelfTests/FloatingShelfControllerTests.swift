@@ -155,6 +155,25 @@ final class FloatingShelfControllerTests: XCTestCase {
         XCTAssertEqual(panel.frame.midY, desiredCenterY, accuracy: 0.5)
     }
 
+    func testReusedShelfKeepsExpandedCaptureAfterPreviousCollapseWasScheduled() throws {
+        _ = NSApplication.shared
+        let controller = FloatingShelfController(primaryMouseButtonPressed: { false })
+        controller.show()
+        defer { controller.disposePanels() }
+        controller.collapse(after: 0.05)
+        controller.closeShelf()
+        controller.show()
+        let panel = try XCTUnwrap(openShelfPanel())
+        let frame = panel.frame
+        waitForAnimation()
+        XCTAssertEqual(panel.frame, frame)
+        let capture = try XCTUnwrap(NSApp.windows.first {
+            $0.identifier?.rawValue == "\(controller.id.uuidString)-drop-capture"
+        })
+        XCTAssertTrue(capture.isVisible)
+        XCTAssertEqual(capture.frame, frame)
+    }
+
     func testIdleShelfCollapsesToTabAndExpandsAgain() throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
