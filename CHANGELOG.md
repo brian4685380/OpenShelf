@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0
+
+- Restore both edge previews after leaving a fullscreen app. A file dragged quickly to an edge can now stop there without needing an extra mouse movement.
+- Keep the first shelf above other apps when `shelf` starts OpenShelf, including in fullscreen Spaces. Reopening a hidden shelf restores the same floating behavior.
+- Launch the app that shipped the `shelf` command without switching away from the terminal, even when macOS has registered multiple copies.
+
 ## 0.11.0 — 2026-12-10
 
 - Cancel obsolete collapse callbacks when a shelf reopens. Finishing a collapse animation now preserves the window order during subsequent drags.

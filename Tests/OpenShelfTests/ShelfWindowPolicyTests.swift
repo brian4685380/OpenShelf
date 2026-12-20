@@ -37,6 +37,16 @@ final class ShelfWindowPolicyTests: XCTestCase {
         XCTAssertEqual(panel.behaviorWhenOrdered, ShelfWindowPolicy.collectionBehavior)
     }
 
+    func testHiddenWindowStrandedOnDepartedSpaceIsNotJustOccluded() {
+        let panel = makePanel()
+        defer { panel.close() }
+        panel.orderFrontRegardless()
+        panel.orderOut(nil)
+        XCTAssertFalse(ShelfWindowPolicy.hasStaleSpace(panel))
+        panel.simulatedActiveSpace = false
+        XCTAssertTrue(ShelfWindowPolicy.hasStaleSpace(panel))
+    }
+
     func testCaptureRejoinsBelowItsShelfWithoutTakingFocus() {
         let shelf = makePanel()
         let capture = makePanel()
@@ -54,6 +64,17 @@ final class ShelfWindowPolicyTests: XCTestCase {
         XCTAssertEqual(capture.collectionBehavior, ShelfWindowPolicy.collectionBehavior)
         XCTAssertTrue(capture.isOnActiveSpace)
         XCTAssertFalse(capture.isKeyWindow)
+    }
+
+    func testHealthyHiddenPanelKeepsAllSpacesRoleWhenReopened() {
+        let panel = makePanel()
+        defer { panel.close() }
+        panel.orderFrontRegardless()
+        panel.orderOut(nil)
+        ShelfWindowPolicy.orderOnActiveSpace(panel)
+        XCTAssertEqual(panel.orderOutCount, 1)
+        XCTAssertEqual(panel.behaviorWhenOrdered, ShelfWindowPolicy.collectionBehavior)
+        XCTAssertFalse(panel.isKeyWindow)
     }
 
     func testSameLevelWindowFromAnotherAppCoversShelf() {

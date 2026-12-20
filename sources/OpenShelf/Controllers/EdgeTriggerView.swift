@@ -10,6 +10,7 @@ final class EdgeTriggerView: NSView {
     private var activeShelfDropCaptureFrame: NSRect?
     private var captureEndWorkItem: DispatchWorkItem?
     private var activeDragSequenceNumber: Int?
+    private var previewGeneration: Int?
     private var didAcceptDrop = false
     private let shelfHideDelay: TimeInterval = 3.0
     private let shelfHideAnimationAllowance: TimeInterval = 0.3
@@ -51,6 +52,26 @@ final class EdgeTriggerView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Preview only: do not read a file URL or import anything until AppKit
+    /// supplies the real destination callbacks. Ignore old and internal drags.
+    func previewFileDrag(from pasteboard: NSPasteboard, after generation: Int, at y: CGFloat) -> Bool {
+        guard activeDragSequenceNumber == nil, previewGeneration == nil,
+              activeShelfDropCaptureFrame == nil, pasteboard.changeCount != generation,
+              let types = pasteboard.types, types.contains(.fileURL),
+              !types.contains(.init(shelfReorderPasteboardTypeIdentifier)),
+              !types.contains(.init(shelfSourcePasteboardTypeIdentifier)),
+              let shelf = shelfProvider(screen, edge, y) else { return false }
+        shelfController = shelf
+        previewGeneration = pasteboard.changeCount
+        beginEdgePreview(at: y)
+        return true
+    }
+
+    func cancelFileDragPreview() {
+        guard previewGeneration != nil else { return }
+        finishDragSession()
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let pasteboard = sender.draggingPasteboard
         guard ShelfDropSupport.canImport(pasteboard) || ShelfDropSupport.sourceShelfID(pasteboard) != nil else {
@@ -61,8 +82,11 @@ final class EdgeTriggerView: NSView {
         if activeDragSequenceNumber != sender.draggingSequenceNumber {
             // One shelf per drag session, not per entered/exited callback.
             // Capture can expire while the same physical drag is still alive.
-            finishDragSession()
-            shelfController = shelfProvider(screen, edge, triggerY)
+            if previewGeneration != pasteboard.changeCount {
+                finishDragSession()
+                shelfController = shelfProvider(screen, edge, triggerY)
+            }
+            previewGeneration = nil
             activeDragSequenceNumber = sender.draggingSequenceNumber
             didAcceptDrop = false
         }
@@ -74,6 +98,11 @@ final class EdgeTriggerView: NSView {
             return .copy
         }
 
+        beginEdgePreview(at: triggerY)
+        return .copy
+    }
+
+    private func beginEdgePreview(at triggerY: CGFloat?) {
         switch edge {
         case .left:
             print("Drag entered left edge.")
@@ -91,8 +120,6 @@ final class EdgeTriggerView: NSView {
         if let shelfFrame = shelfController?.visibleShelfFrame() {
             beginShelfDropCapture(over: shelfFrame)
         }
-
-        return .copy
     }
 
     override func draggingUpdated(
@@ -142,7 +169,9 @@ final class EdgeTriggerView: NSView {
         triggerY: CGFloat?
     ) -> Bool {
         guard ShelfDropSupport.canImport(pasteboard) || ShelfDropSupport.sourceShelfID(pasteboard) != nil else { return false }
-        if activeDragSequenceNumber == nil { shelfController = shelfProvider(screen, edge, triggerY) }
+        if activeDragSequenceNumber == nil && previewGeneration != pasteboard.changeCount {
+            shelfController = shelfProvider(screen, edge, triggerY)
+        }
         guard canImport(pasteboard) else {
             shelfController?.endEdgeDrag()
             return false
@@ -160,12 +189,13 @@ final class EdgeTriggerView: NSView {
 
     private func finishDragSession() {
         endShelfDropCapture()
-        if activeDragSequenceNumber != nil {
+        if activeDragSequenceNumber != nil || previewGeneration != nil {
             shelfController?.endEdgeDrag()
             // Do not hide an accepted file promise while it is still loading.
             if !didAcceptDrop { shelfController?.discardEmptyEdgePreview() }
         }
         activeDragSequenceNumber = nil
+        previewGeneration = nil
         didAcceptDrop = false
         shelfController = nil
     }

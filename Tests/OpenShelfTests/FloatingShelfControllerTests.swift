@@ -410,6 +410,121 @@ final class FloatingShelfControllerTests: XCTestCase {
         XCTAssertFalse(panel.hidesOnDeactivate)
     }
 
+    func testFirstEdgeDragAfterFullscreenReplacesStaleHiddenPairBeforeRelease() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        var stale: NSWindow?
+        let controller = FloatingShelfController(
+            primaryMouseButtonPressed: { true },
+            hasStaleSpace: { $0 === stale }
+        )
+        defer { controller.disposePanels() }
+        controller.show(on: screen)
+        for edge in [ShelfEdge.left, .right] {
+            let old = try XCTUnwrap(openShelfPanel())
+            let oldCapture = try visibleCapture(for: controller)
+            let content = old.contentView
+            controller.closeShelf()
+            stale = edge == .left ? old : oldCapture
+            // No activation notification or idle heartbeat before the drag.
+            controller.beginEdgeDrag(on: screen, edge: edge, triggerY: screen.frame.midY)
+            let panel = try XCTUnwrap(openShelfPanel() as? ShelfPanel)
+            let capture = try visibleCapture(for: controller)
+            XCTAssertFalse(panel === old || capture === oldCapture)
+            XCTAssertFalse(old.isVisible || oldCapture.isVisible)
+            XCTAssertTrue(panel.contentView === content)
+            XCTAssertEqual(panel.shelfID, controller.id)
+            XCTAssertEqual(panel.frame, capture.frame)
+            XCTAssertEqual(panel.frame.midX < screen.frame.midX, edge == .left)
+            XCTAssertTrue(panel.registeredShelfDraggedTypes.contains(.fileURL))
+            XCTAssertTrue(capture.contentView?.registeredDraggedTypes.contains(.fileURL) == true)
+            let view = try XCTUnwrap(panel.contentView as? ShelfDropContainerView<ContentView>)
+            XCTAssertTrue(view.rootView.dropState.isTargeted)
+            XCTAssertFalse(panel.isKeyWindow)
+            controller.endEdgeDrag()
+        }
+    }
+
+    func testHiddenShelfRepairPreservesFilesSelectionPinAndPositionWithoutReopening() throws {
+        _ = NSApplication.shared
+        var stale: NSWindow?
+        let controller = FloatingShelfController(primaryMouseButtonPressed: { false },
+                                                  hasStaleSpace: { $0 === stale })
+        defer { controller.disposePanels() }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("selected".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(controller.addAndShow(urls: [file]).addedCount, 1)
+        let old = try XCTUnwrap(openShelfPanel())
+        let content = old.contentView
+        old.setFrameOrigin(NSPoint(x: 120, y: 110))
+        let frame = old.frame
+        controller.togglePin()
+        XCTAssertTrue(controller.handleKeyboardCommand(.selectAll))
+        controller.closeShelf()
+        stale = old
+        controller.refreshAlwaysOnTop()
+        XCTAssertNil(controller.visibleShelfFrame())
+        XCTAssertFalse(old.isVisible)
+        controller.reveal()
+        let current = try XCTUnwrap(openShelfPanel())
+        XCTAssertFalse(current === old)
+        XCTAssertTrue(current.contentView === content)
+        XCTAssertEqual(current.frame, frame)
+        XCTAssertEqual(try visibleCapture(for: controller).frame, frame)
+        let view = try XCTUnwrap(current.contentView as? ShelfDropContainerView<ContentView>)
+        XCTAssertTrue(view.rootView.presentation.isPinned)
+        XCTAssertEqual(controller.store.items.map(\.url), [file.standardizedFileURL])
+        XCTAssertTrue(controller.handleKeyboardCommand(.remove))
+        XCTAssertTrue(controller.store.items.isEmpty, "The selection must survive a window replacement")
+    }
+
+    func testReportedVisibleShelfMissingFromWindowServerRejoinsOnlyWhenSafe() throws {
+        _ = NSApplication.shared
+        var mouseDown = false
+        var missingWindow: Int?
+        let controller = FloatingShelfController(
+            primaryMouseButtonPressed: { mouseDown },
+            isCoveredByOtherApplication: { _ in false },
+            hasStaleSpace: { $0.windowNumber == missingWindow }
+        )
+        controller.show()
+        defer { controller.disposePanels() }
+        let frame = try XCTUnwrap(controller.visibleShelfFrame())
+        for staleCapture in [false, true] {
+            let panel = try XCTUnwrap(openShelfPanel())
+            let capture = try visibleCapture(for: controller)
+            let target = staleCapture ? capture : panel
+            XCTAssertTrue(target.isVisible)
+            missingWindow = target.windowNumber
+            XCTAssertFalse(controller.maintainAlwaysOnTop(), "Allow a pending order-in to commit")
+            missingWindow = nil
+            XCTAssertFalse(controller.maintainAlwaysOnTop(), "A transient miss should not trigger a detach")
+            mouseDown = true
+            missingWindow = target.windowNumber
+            XCTAssertFalse(controller.maintainAlwaysOnTop())
+            XCTAssertFalse(controller.maintainAlwaysOnTop(), "Finder owns the drag destination")
+            XCTAssertTrue(panel.isVisible && capture.isVisible)
+            mouseDown = false
+            XCTAssertFalse(controller.maintainAlwaysOnTop())
+            XCTAssertTrue(controller.maintainAlwaysOnTop(), "AppKit visibility alone cannot prove the shelf is on screen")
+            missingWindow = nil
+            XCTAssertFalse(controller.maintainAlwaysOnTop())
+            XCTAssertFalse(panel.isVisible || capture.isVisible)
+            let newPanel = try XCTUnwrap(openShelfPanel())
+            XCTAssertEqual(newPanel.frame, frame)
+            XCTAssertEqual(try visibleCapture(for: controller).frame, frame)
+            XCTAssertFalse(newPanel.isKeyWindow)
+        }
+        let panel = try XCTUnwrap(openShelfPanel())
+        let capture = try visibleCapture(for: controller)
+        controller.closeShelf()
+        missingWindow = panel.windowNumber
+        XCTAssertFalse(controller.maintainAlwaysOnTop())
+        XCTAssertFalse(controller.maintainAlwaysOnTop())
+        XCTAssertFalse(panel.isVisible || capture.isVisible)
+    }
+
     func testHealthyShelfMaintenanceDoesNotReorderEveryHeartbeat() throws {
         _ = NSApplication.shared
         let previousPolicy = NSApp.activationPolicy()
@@ -946,6 +1061,12 @@ final class FloatingShelfControllerTests: XCTestCase {
         NSApp.windows.first { window in
             window.title == "OpenShelf" && window.isVisible
         }
+    }
+
+    private func visibleCapture(for controller: FloatingShelfController) throws -> NSWindow {
+        try XCTUnwrap(NSApp.windows.first {
+            $0.isVisible && $0.identifier?.rawValue == "\(controller.id.uuidString)-drop-capture"
+        })
     }
 
     private func visibleEdgeTriggerPanels() -> [NSPanel] {

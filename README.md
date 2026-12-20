@@ -43,7 +43,7 @@ Drag files to either screen edge to start a shelf. Drop more onto that shelf to 
 
 OpenShelf lives in the menu bar, not the Dock.
 
-**v0.11.0** keeps a pending collapse from hiding a reused shelf and preserves window order when a collapse animation finishes. See the [release notes](docs/releases/v0.11.0.md).
+**v0.13.0** restores edge drag previews after leaving fullscreen and keeps the first shelf on top when `shelf` launches OpenShelf. See the [release notes](docs/releases/v0.13.0.md).
 
 ## Install
 
@@ -57,7 +57,7 @@ brew install --cask openshelf
 open /Applications/OpenShelf.app
 ```
 
-The [Homebrew tap](https://github.com/brian4685380/homebrew-openshelf) also installs the `shelf` command.
+The `shelf` command is bundled inside OpenShelf.app. The [Homebrew tap](https://github.com/brian4685380/homebrew-openshelf) links it into your PATH automatically, so updating the app updates the command too.
 
 To update, save any temporary clips and quit OpenShelf first; shelf contents are session-only. Then:
 

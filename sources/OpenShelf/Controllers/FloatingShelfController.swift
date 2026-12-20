@@ -14,6 +14,7 @@ final class FloatingShelfController {
     private let makePanelKey: @MainActor (NSPanel) -> Void
     private let primaryMouseButtonPressed: @MainActor () -> Bool
     private let isCoveredByOtherApplication: @MainActor (NSPanel) -> Bool
+    private let hasStaleSpace: @MainActor (NSPanel) -> Bool
 
     private var panel: NSPanel?
     private var visibleDropCapturePanel: NSPanel?
@@ -29,6 +30,7 @@ final class FloatingShelfController {
     private var isExternalDragActive = false
     private var pendingDropImports = 0
     private var needsFloatingRefresh = false
+    private var missingOnLastCheck = false
     private var needsScreenReposition = false
     private var frameTransitionGeneration: UInt = 0
 
@@ -60,12 +62,16 @@ final class FloatingShelfController {
         },
         isCoveredByOtherApplication: @escaping @MainActor (NSPanel) -> Bool = {
             ShelfWindowPolicy.isCoveredByOtherApplication($0)
+        },
+        hasStaleSpace: @escaping @MainActor (NSPanel) -> Bool = {
+            ShelfWindowPolicy.hasStaleSpace($0)
         }
     ) {
         self.name = name
         self.makePanelKey = makePanelKey
         self.primaryMouseButtonPressed = primaryMouseButtonPressed
         self.isCoveredByOtherApplication = isCoveredByOtherApplication
+        self.hasStaleSpace = hasStaleSpace
     }
 
     var windowDiagnosticState: String {
@@ -74,7 +80,13 @@ final class FloatingShelfController {
     }
 
     func preparePanel() {
-        guard panel == nil else {
+        if let panel {
+            // The edge strip owns the incoming drag. A hidden draft cannot
+            // be its active destination, so it is safe to repair even on the
+            // first drag after a Space change, before the next heartbeat.
+            if !isShelfPresented && (hasStaleSpace(panel) || visibleDropCapturePanel.map(hasStaleSpace) == true) {
+                replaceStrandedPanels()
+            }
             return
         }
 
@@ -94,14 +106,9 @@ final class FloatingShelfController {
     ) {
         onInteraction?()
         cancelHide()
+        preparePanel()
         isShelfPresented = true
 
-        if panel == nil {
-            panel = makePanel()
-        }
-        if visibleDropCapturePanel == nil {
-            visibleDropCapturePanel = makeVisibleDropCapturePanel()
-        }
         guard let panel else { return }
         currentScreen = screen ?? NSScreen.main
         currentEdge = edge
@@ -113,10 +120,23 @@ final class FloatingShelfController {
             on: currentScreen,
             edge: currentEdge
         )
-        panel.level = interactiveWindowLevel
         panel.setFrame(expandedFrame, display: true)
+        presentPanel(panel)
+    }
+
+    private func presentPanel(_ panel: NSPanel) {
+        missingOnLastCheck = false
+        // First presentation and reopening need the same Space policy as
+        // an already visible shelf, before acknowledging a CLI request.
+        if !isExternalDragActive && !isPrimaryMouseButtonPressed {
+            refreshAlwaysOnTop()
+            return
+        }
+        // Do not detach an active destination while Finder owns the drag.
+        needsFloatingRefresh = true
+        ShelfWindowPolicy.apply(to: panel)
         panel.orderFrontRegardless()
-        showVisibleDropCapture(below: panel, frame: expandedFrame)
+        showVisibleDropCapture(below: panel, frame: panel.frame)
     }
 
     func collapse(after delay: TimeInterval = 0.0) {
@@ -180,12 +200,13 @@ final class FloatingShelfController {
         if isShelfPresented {
             expand()
             refreshAlwaysOnTop()
-        } else if let panel, panel.frame.width > 0, currentScreen != nil {
+        } else if currentScreen != nil {
+            preparePanel()
+            guard let panel else { return }
             cancelHide()
             isShelfPresented = true
             if needsScreenReposition { repositionOnAvailableScreen() }
-            panel.orderFrontRegardless()
-            showVisibleDropCapture(below: panel, frame: panel.frame)
+            presentPanel(panel)
         } else {
             show()
         }
@@ -201,6 +222,11 @@ final class FloatingShelfController {
 
     func disposePanels() {
         closeShelf()
+        releasePanels()
+    }
+
+    private func releasePanels() {
+        (panel as? ShelfPanel)?.onFrameChanged = nil
         panel?.contentView = nil
         panel?.close()
         panel = nil
@@ -209,8 +235,25 @@ final class FloatingShelfController {
         visibleDropCapturePanel = nil
     }
 
+    /// After a fullscreen Space is removed, even moving the old window to
+    /// the active Space can leave it off screen. Retain the live view tree,
+    /// files and geometry, but give the pair fresh WindowServer identities.
+    private func replaceStrandedPanels() {
+        guard let oldPanel = panel else { return }
+        let frame = oldPanel.frame
+        let content = oldPanel.contentView
+        cancelPendingKeyFocus()
+        releasePanels()
+        visibleDropCapturePanel = makeVisibleDropCapturePanel()
+        panel = makePanel(content: content)
+        panel?.setFrame(frame, display: false)
+        print("Recreated stranded shelf windows on active Space.")
+    }
+
     func refreshAlwaysOnTop() {
-        guard isShelfPresented, let panel else {
+        guard let panel else { return }
+        guard isShelfPresented else {
+            if !isPrimaryMouseButtonPressed { preparePanel() }
             return
         }
 
@@ -244,6 +287,18 @@ final class FloatingShelfController {
         if isExternalDragActive {
             handleDropTargetChanged(false)
         }
+
+        // WindowServer may lag an order-in or Space animation by a frame.
+        // Require two misses, and never detach a healthy live destination.
+        let missing = hasStaleSpace(panel)
+            || (!isCollapsed && visibleDropCapturePanel.map(hasStaleSpace) == true)
+        if missing && missingOnLastCheck {
+            missingOnLastCheck = false
+            replaceStrandedPanels()
+            refreshAlwaysOnTop()
+            return true
+        }
+        missingOnLastCheck = missing
 
         // Retry work skipped during a drag, or recover a panel displaced by
         // WindowServer. Do not reorder a healthy shelf on every timer tick.
@@ -436,7 +491,7 @@ final class FloatingShelfController {
         )
     }
 
-    private func makePanel() -> NSPanel {
+    private func makeShelfContent() -> NSView {
         let rootView = ContentView(
             store: store,
             dropState: dropState,
@@ -474,7 +529,10 @@ final class FloatingShelfController {
         dropContainer.onPerformDrop = { [weak self] pasteboard in
             self?.performShelfDrop(from: pasteboard) ?? false
         }
+        return dropContainer
+    }
 
+    private func makePanel(content: NSView? = nil) -> NSPanel {
         let panel = ShelfPanel(
             contentRect: NSRect(
                 x: 0,
@@ -500,7 +558,7 @@ final class FloatingShelfController {
             // each animation frame or while the user drags a window header.
             self.visibleDropCapturePanel?.setFrame(panel.frame, display: false)
         }
-        panel.contentView = dropContainer
+        panel.contentView = content ?? makeShelfContent()
         panel.registerForShelfDraggedTypes()
         panel.onPaste = { [weak self] in
             self?.pasteFromClipboard() ?? false

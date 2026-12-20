@@ -2,8 +2,6 @@ import AppKit
 import Foundation
 import ShelfCore
 
-private let appBundleIdentifier = "com.brianyuan.OpenShelf"
-
 private struct CLIError: Error {
     let message: String
     let code: Int32
@@ -16,11 +14,11 @@ private func fail(_ message: String, code: Int32) -> Never {
 
 private func launchIfNeeded() throws {
     guard !NSWorkspace.shared.runningApplications.contains(where: {
-        !$0.isTerminated && ($0.bundleIdentifier == appBundleIdentifier || $0.localizedName == "OpenShelf")
+        !$0.isTerminated && ($0.bundleIdentifier == ShelfAppLaunch.bundleIdentifier || $0.localizedName == "OpenShelf")
     }) else { return }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    process.arguments = ["-b", appBundleIdentifier]
+    process.arguments = ShelfAppLaunch.arguments(for: Bundle.main.executableURL)
     do {
         try process.run()
         process.waitUntilExit()
@@ -28,7 +26,7 @@ private func launchIfNeeded() throws {
         throw CLIError(message: "could not launch OpenShelf: \(error.localizedDescription)", code: 69)
     }
     guard process.terminationStatus == 0 else {
-        throw CLIError(message: "install OpenShelf.app in /Applications and launch it once before using shelf.", code: 69)
+        throw CLIError(message: "install OpenShelf.app in ~/Applications or /Applications and try again.", code: 69)
     }
 }
 

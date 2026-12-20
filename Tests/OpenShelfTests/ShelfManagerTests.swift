@@ -87,6 +87,45 @@ final class ShelfManagerTests: XCTestCase {
                           try XCTUnwrap(ids.firstIndex(of: backgroundPanel.windowNumber)))
     }
 
+    func testFirstCLIRequestRestoresPreparedShelfBeforeAcknowledgment() throws {
+        let manager = ShelfManager()
+        defer { manager.prepareForTermination() }
+        let urls = try files()
+        defer { removeFiles(urls) }
+        let shelf = manager.activeShelf!
+        let window = try panel(shelf)
+        let capture = try XCTUnwrap(NSApp.windows.first {
+            $0.identifier?.rawValue == "\(shelf.id.uuidString)-drop-capture"
+        } as? NSPanel)
+        let mailbox = ShelfCommandMailbox(directory: urls[0].deletingLastPathComponent().appendingPathComponent("commands"))
+        let receiver = ShelfCommandReceiver(addFiles: { manager.addAndShow(urls: $0) },
+            notificationName: .init("OpenShelf.tests.cold.\(UUID())"), mailbox: mailbox)
+
+        for url in urls {
+            // Both the initial, pre-created shelf and a later hidden shelf
+            // must restore their policy without waiting for a timer tick.
+            for panel in [window, capture] {
+                XCTAssertFalse(panel.isVisible)
+                panel.collectionBehavior = [.managed]
+                panel.hidesOnDeactivate = true
+                panel.level = .normal
+            }
+            let request = ShelfCommandMailbox.Request(paths: [url.path])
+            try mailbox.submit(request)
+            receiver.processPendingRequests()
+            XCTAssertEqual(mailbox.readReply(for: request.id)?.addedCount, 1)
+            for panel in [window, capture] {
+                XCTAssertTrue(panel.isVisible)
+                XCTAssertEqual(panel.collectionBehavior, ShelfWindowPolicy.collectionBehavior)
+                XCTAssertFalse(panel.hidesOnDeactivate)
+                XCTAssertEqual(panel.level, .floating)
+                XCTAssertFalse(panel.isKeyWindow)
+            }
+            XCTAssertEqual(capture.frame, window.frame)
+            shelf.closeShelf()
+        }
+    }
+
     func testCLIUsesActiveShelfWithoutMovingAnyExpandedWindow() throws {
         let manager = ShelfManager()
         defer { manager.prepareForTermination() }
@@ -284,6 +323,75 @@ final class ShelfManagerTests: XCTestCase {
         left.endEdgeDrag()
         XCTAssertEqual(first.visibleShelfFrame(), firstFrame)
         XCTAssertEqual(second.visibleShelfFrame(), secondFrame)
+    }
+
+    func testStationaryFilePreviewHandsOffToNativeDropWithoutCreatingAnotherShelf() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let manager = ShelfManager()
+        defer { manager.prepareForTermination() }
+        let urls = try files()
+        defer { removeFiles(urls) }
+        let existing = manager.activeShelf!
+        existing.addAndShow(urls: [urls[0]])
+        let (trigger, window) = edgeFixture(manager: manager, screen: screen)
+        defer { window.orderOut(nil) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let before = board.changeCount
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([urls[1] as NSURL]))
+        XCTAssertNotEqual(board.changeCount, before)
+        XCTAssertTrue(trigger.previewFileDrag(from: board, after: before, at: screen.frame.midY))
+        let preview = manager.activeShelf!
+        XCTAssertFalse(preview === existing)
+        XCTAssertNotNil(preview.visibleShelfFrame())
+        XCTAssertTrue(try content(preview).dropState.isTargeted)
+        XCTAssertTrue(preview.store.items.isEmpty, "Do not import from a mouse press or the timer")
+        XCTAssertFalse(trigger.previewFileDrag(from: board, after: before, at: screen.frame.midY))
+        let drag = TestDraggingInfo(pasteboard: board, window: window)
+        XCTAssertEqual(trigger.draggingEntered(drag), .copy)
+        trigger.cancelFileDragPreview()
+        XCTAssertNotNil(preview.visibleShelfFrame(), "The native drag now owns the preview")
+        XCTAssertFalse(trigger.previewFileDrag(from: board, after: before, at: screen.frame.midY))
+        XCTAssertTrue(trigger.performDragOperation(drag))
+        trigger.concludeDragOperation(drag)
+        trigger.draggingEnded(drag)
+        XCTAssertEqual(manager.shelves.count, 2)
+        XCTAssertEqual(existing.store.items.map(\.url), [urls[0]])
+        XCTAssertEqual(preview.store.items.map(\.url), [urls[1]])
+        XCTAssertEqual(window.frame.width, 12)
+    }
+
+    func testStationaryPreviewRejectsStaleUnrelatedAndInternalDragsAndCleansUpOnCancel() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let manager = ShelfManager()
+        defer { manager.prepareForTermination() }
+        let (trigger, window) = edgeFixture(manager: manager, screen: screen)
+        defer { window.orderOut(nil) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let file = URL(fileURLWithPath: "/tmp/preview.txt")
+        let before = board.changeCount
+        func preview(_ generation: Int) -> Bool {
+            trigger.previewFileDrag(from: board, after: generation, at: screen.frame.midY)
+        }
+        XCTAssertTrue(board.setString("selected text", forType: .string))
+        XCTAssertFalse(preview(before))
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([file as NSURL]))
+        XCTAssertFalse(preview(board.changeCount), "A previous drag can leave a file URL behind")
+        XCTAssertTrue(board.setString("drag", forType: .init(shelfReorderPasteboardTypeIdentifier)))
+        XCTAssertFalse(preview(before))
+        XCTAssertNil(manager.activeShelf.visibleShelfFrame())
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([file as NSURL]))
+        XCTAssertTrue(preview(before))
+        XCTAssertGreaterThan(window.frame.width, 12)
+        trigger.cancelFileDragPreview()
+        XCTAssertEqual(window.frame.width, 12)
+        XCTAssertNil(manager.activeShelf.visibleShelfFrame())
+        XCTAssertTrue(manager.activeShelf.store.items.isEmpty)
+        XCTAssertEqual(manager.shelves.count, 1)
     }
 
     func testEdgeDragKeepsItsTargetEvenWhenActiveShelfChanges() throws {

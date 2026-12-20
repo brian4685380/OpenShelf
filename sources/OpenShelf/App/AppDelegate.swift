@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var commandReceiver: ShelfCommandReceiver?
     private var floatingRefreshWorkItems: [DispatchWorkItem] = []
     private var floatingWindowMaintenanceTimer: Timer?
-    private var globalMouseUpMonitor: Any?
+    private var globalMouseMonitor: Any?
 
     private var statusItem: NSStatusItem?
     private var instanceLockFileDescriptor: Int32 = -1
@@ -29,14 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Register hidden native destinations before Finder starts a drag.
         _ = shelfManager
         setupMenuBarItem()
-        commandReceiver = ShelfCommandReceiver(
-            addFiles: { [weak self] in self?.shelfManager.addAndShow(urls: $0) },
-            addTemporaryFiles: { [weak self] urls, temporary in
-                self?.shelfManager.addAndShow(urls: urls, temporaryURLs: temporary)
-            }
-        )
-        commandReceiver?.processPendingRequests()
-
         let triggerController = EdgeTriggerController(
             shelfProvider: { [weak self] screen, edge, y in
                 self?.shelfManager.shelfForEdge(on: screen, edge: edge, triggerY: y)
@@ -47,9 +39,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         edgeTriggerController = triggerController
         observeWorkspaceChanges()
         startFloatingWindowMaintenance()
+        // AppKit can defer ordering windows until launch completes. The
+        // mailbox keeps requests sent before the receiver is installed.
+        DispatchQueue.main.async { [weak self] in
+            self?.startCommandReceiver()
+        }
 
         print("OpenShelf is running as a menu bar app.")
         print("Drag a file to the left or right edge of the screen.")
+    }
+
+    private func startCommandReceiver() {
+        commandReceiver = ShelfCommandReceiver(
+            addFiles: { [weak self] in self?.shelfManager.addAndShow(urls: $0) },
+            addTemporaryFiles: { [weak self] urls, temporary in
+                self?.shelfManager.addAndShow(urls: urls, temporaryURLs: temporary)
+            }
+        )
+        commandReceiver?.processPendingRequests()
+        // Recheck as the launch Space settles, including for requests that
+        // arrive just after the initial mailbox drain.
+        refreshFloatingWindows()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -292,9 +302,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // NSWorkspace reports application and Space changes, but not a new
         // foreground window or tab inside the same application. Refresh as
         // soon as a click that may have changed that foreground surface ends.
-        globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseUp, .rightMouseUp, .otherMouseUp]
-        ) { [weak self] _ in
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp]
+        ) { [weak self] event in
+            if event.type == .leftMouseDown {
+                // A drag pasteboard can outlive the gesture that created it.
+                // Record only its generation, before a new drag can start.
+                self?.edgeTriggerController?.externalPressBegan(dragGeneration: NSPasteboard(name: .drag).changeCount)
+                return
+            }
             Task { @MainActor [weak self] in
                 self?.refreshFloatingWindowsNow()
             }
@@ -305,9 +321,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         floatingWindowMaintenanceTimer?.invalidate()
         floatingWindowMaintenanceTimer = nil
 
-        if let globalMouseUpMonitor {
-            NSEvent.removeMonitor(globalMouseUpMonitor)
-            self.globalMouseUpMonitor = nil
+        if let globalMouseMonitor {
+            NSEvent.removeMonitor(globalMouseMonitor)
+            self.globalMouseMonitor = nil
         }
     }
 
@@ -367,6 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func maintainFloatingWindows() {
+        edgeTriggerController?.maintainFileDragPreview()
         refreshEdgeTriggersNow()
         shelfManager.maintainAlwaysOnTop()
         shelfManager.prepareNextShelf()

@@ -6,6 +6,8 @@ final class EdgeTriggerController {
     private var triggerPanels: [NSPanel] = []
     private let canReorderWindows: @MainActor () -> Bool
     private var needsScreenRebuild = false
+    private var dragGenerationAtPress: Int?
+    private weak var previewTrigger: EdgeTriggerView?
 
     private let triggerWidth: CGFloat = 12
 
@@ -55,6 +57,7 @@ final class EdgeTriggerController {
     }
 
     func stop() {
+        resetFileDragPreview()
         needsScreenRebuild = false
         for panel in triggerPanels {
             panel.orderOut(nil)
@@ -66,6 +69,37 @@ final class EdgeTriggerController {
     func screenParametersDidChange() {
         needsScreenRebuild = true
         refresh()
+    }
+
+    func externalPressBegan(dragGeneration: Int) {
+        resetFileDragPreview()
+        dragGenerationAtPress = dragGeneration
+    }
+
+    // A fast drag can stop inside the 12-point strip without AppKit sending
+    // draggingEntered until the next movement or release. Use the existing
+    // heartbeat to preview a fresh file drag, never to perform a drop.
+    func maintainFileDragPreview() {
+        guard dragGenerationAtPress != nil || previewTrigger != nil else { return }
+        guard CGEventSource.buttonState(.combinedSessionState, button: .left) else {
+            resetFileDragPreview()
+            return
+        }
+        guard let generation = dragGenerationAtPress else { return }
+        let point = NSEvent.mouseLocation
+        guard let panel = triggerPanels.first(where: { $0.frame.contains(point) }),
+              let trigger = panel.contentView as? EdgeTriggerView,
+              NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == panel.windowNumber,
+              trigger.previewFileDrag(from: NSPasteboard(name: .drag), after: generation, at: point.y)
+        else { return }
+        previewTrigger = trigger
+        dragGenerationAtPress = nil
+    }
+
+    private func resetFileDragPreview() {
+        previewTrigger?.cancelFileDragPreview()
+        previewTrigger = nil
+        dragGenerationAtPress = nil
     }
 
     func refresh() {

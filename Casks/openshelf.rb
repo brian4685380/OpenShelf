@@ -1,6 +1,6 @@
 cask "openshelf" do
-  version "0.11.0"
-  sha256 "81cbd3eecbc4f961490c218deac4f8213858f7b6d0bbd0ab67aedd3ed0e2398a"
+  version "0.13.0"
+  sha256 "81f16549b3a6c352985fa4ffdfdf32c3e8221c56b133ae9cd9aa375507eb7941"
 
   url "https://github.com/brian4685380/OpenShelf/releases/download/v#{version}/OpenShelf-v#{version}-macOS.zip"
   name "OpenShelf"

@@ -31,6 +31,21 @@ enum ShelfWindowPolicy {
             || panel.hidesOnDeactivate || panel.collectionBehavior != collectionBehavior
     }
 
+    /// Even an ordered-out panel can retain its association with a departed
+    /// fullscreen Space. For ordered-in windows, also check WindowServer if
+    /// AppKit thinks the panel is local but occluded. Being covered alone is
+    /// not a reason to replace a window.
+    static func hasStaleSpace(_ panel: NSPanel) -> Bool {
+        guard panel.isOnActiveSpace else { return true }
+        guard panel.isVisible, !panel.occlusionState.contains(.visible), panel.windowNumber > 0,
+              let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow,
+                  CGWindowID(panel.windowNumber)) as? [[String: Any]],
+              let window = windows.first(where: { $0[kCGWindowNumber as String] as? Int == panel.windowNumber })
+        else { return false }
+        // WindowServer omits the key when the window is not ordered on screen.
+        return window[kCGWindowIsOnscreen as String] as? Bool != true
+    }
+
     /// Another application can order its own floating window (picture in
     /// picture, call controls, another utility) above the shelf without
     /// activating or receiving a click, so no notification fires and the
